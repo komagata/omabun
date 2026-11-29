@@ -33,7 +33,7 @@ ApplicationWindow {
     property int dragId: 0
     property point dragAt
     // Letters are shortcuts on the board and text in a dialog.
-    readonly property bool boardKeys: !taskDialog.visible && !deleteDialog.visible && !helpDialog.visible
+    readonly property bool boardKeys: !taskDialog.visible && !deleteDialog.visible && !helpDialog.visible && !replyDialog.visible
 
     function statusName(status) {
         if (status === "todo") return qsTr("To do")
@@ -116,6 +116,14 @@ ApplicationWindow {
         taskDialog.open()
     }
 
+    function openReply(id) {
+        if (replyDialog.visible || backend.replyBusy || id <= 0) return
+        replyDialog.taskId = id
+        replyField.text = ""
+        replyDialog.open()
+        backend.openReply(id)
+    }
+
     function askDelete() {
         if (locate(selectedId)) deleteDialog.open()
     }
@@ -125,6 +133,7 @@ ApplicationWindow {
     Shortcut { sequences: ["N", "Space"]; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.openNew() }
     Shortcut { sequences: ["E", "Return", "Enter"]; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.openEdit() }
     Shortcut { sequences: ["D", "Delete"]; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.askDelete() }
+    Shortcut { sequence: "A"; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.openReply(win.selectedId) }
     Shortcut { sequence: "R"; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: backend.refresh() }
     Shortcut { sequence: "C"; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.showDone = !win.showDone }
     Shortcut { sequences: ["Left", "H"]; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.move(-1, 0) }
@@ -241,7 +250,7 @@ ApplicationWindow {
                             cornerRadius: theme.radius
                             onPicked: win.selectedId = modelData.id
                             onEdited: win.openEdit()
-                            onMenuRequested: cardMenu.popup()
+                            onMenuRequested: { cardMenu.taskId = modelData.id; cardMenu.popup() }
                             onDragMoved: function(position) {
                                 win.dragId = modelData.id
                                 win.dragAt = position
@@ -327,6 +336,8 @@ ApplicationWindow {
 
     Menu {
         id: cardMenu
+        property int taskId: 0
+        MenuItem { text: qsTr("Reply"); onTriggered: win.openReply(cardMenu.taskId) }
         MenuItem { text: qsTr("Edit"); onTriggered: win.openEdit() }
         MenuItem { text: qsTr("Delete"); onTriggered: win.askDelete() }
         MenuSeparator {}
@@ -401,6 +412,143 @@ ApplicationWindow {
     }
 
     Dialog {
+        id: replyDialog
+        objectName: "replyDialog"
+        property int taskId: 0
+        anchors.centerIn: parent
+        width: Math.min(600, win.width - 48)
+        height: Math.min(640, win.height - 48)
+        modal: true
+        closePolicy: backend.replyBusy ? Popup.NoAutoClose : Popup.CloseOnEscape
+        Overlay.modal: Rectangle { color: "#c0000000" }
+        Material.background: "#1a1a1f"
+        Material.roundedScale: theme.radius
+        title: qsTr("Reply to task #%1").arg(taskId)
+        onClosed: backend.closeReply()
+
+        Connections {
+            target: backend
+            function onReplySent(id) {
+                if (replyDialog.visible && replyDialog.taskId === id) {
+                    replyField.text = ""
+                    replyDialog.close()
+                }
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: backend.replyTarget.title || ""
+            }
+            Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: backend.replyTarget.answering ? qsTr("Answer the question") : qsTr("Add an ordinary memo")
+            }
+            ScrollView {
+                id: questionScroll
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(160, questionLabel.implicitHeight)
+                visible: questionLabel.text !== ""
+                clip: true
+                Label {
+                    id: questionLabel
+                    width: questionScroll.availableWidth
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: backend.replyTarget.question || ""
+                }
+            }
+            // Only the supplied choices; picking one edits the draft, never sends.
+            ScrollView {
+                id: choiceScroll
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(140, choiceFlow.implicitHeight)
+                visible: backend.replyReady && backend.replyTarget.answering
+                         && (backend.replyTarget.choices || []).length > 0
+                clip: true
+                Flow {
+                    id: choiceFlow
+                    width: choiceScroll.availableWidth
+                    spacing: 8
+                    Repeater {
+                        model: backend.replyTarget.answering ? (backend.replyTarget.choices || []) : []
+                        Button {
+                            required property string modelData
+                            objectName: "replyChoice:" + modelData
+                            Material.roundedScale: theme.radius
+                            text: modelData
+                            width: Math.min(implicitWidth, choiceFlow.width)
+                            enabled: backend.replyReady && !backend.replyBusy
+                            contentItem: Label {
+                                text: parent.text
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            onClicked: replyField.text = modelData
+                        }
+                    }
+                }
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 80
+                TextArea {
+                    id: replyField
+                    objectName: "replyField"
+                    placeholderText: qsTr("Write a reply")
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.Wrap
+                    enabled: !backend.replyBusy
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: backend.replyBusy
+                text: qsTr("Waiting for kanabun…")
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: backend.replyError !== ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: "#e5484d"
+                text: backend.replyError
+            }
+        }
+        footer: DialogButtonBox {
+            Button {
+                objectName: "replyReload"
+                Material.roundedScale: theme.radius
+                text: qsTr("Reload question")
+                enabled: !backend.replyBusy
+                onClicked: backend.openReply(replyDialog.taskId)
+            }
+            Button {
+                text: qsTr("Cancel")
+                Material.roundedScale: theme.radius
+                enabled: !backend.replyBusy
+                onClicked: replyDialog.close()
+            }
+            Button {
+                objectName: "replySend"
+                Material.roundedScale: theme.radius
+                text: qsTr("Send")
+                enabled: backend.replyReady && !backend.replyBusy && replyField.text.trim() !== ""
+                // No accept role/default: only an explicit click sends.
+                onClicked: backend.sendReply(replyField.text)
+            }
+        }
+    }
+
+    Dialog {
         id: deleteDialog
         anchors.centerIn: parent
         width: Math.min(480, win.width - 48)
@@ -444,6 +592,7 @@ ApplicationWindow {
                     ["N / Space", qsTr("New task")],
                     ["E / Enter", qsTr("Edit the selected task")],
                     ["D / Delete", qsTr("Delete the selected task")],
+                    ["A", qsTr("Reply to the selected task")],
                     ["← ↓ ↑ → / H J K L", qsTr("Select a task")],
                     ["Shift + ← →", qsTr("Move the task to the next column")],
                     ["C", qsTr("Show or hide Done")],
@@ -461,7 +610,7 @@ ApplicationWindow {
                 }
             }
             Repeater {
-                model: [qsTr("New task"), qsTr("Edit the selected task"), qsTr("Delete the selected task"),
+                model: [qsTr("New task"), qsTr("Edit the selected task"), qsTr("Delete the selected task"), qsTr("Reply to the selected task"),
                         qsTr("Select a task"), qsTr("Move the task to the next column"), qsTr("Show or hide Done"),
                         qsTr("Reload"), qsTr("Shortcuts"), qsTr("Quit")]
                 Label {

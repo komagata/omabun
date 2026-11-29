@@ -14,7 +14,7 @@
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("omabun");
-    app.setApplicationVersion("0.1.1");
+    app.setApplicationVersion("0.1.2");
 
     // Matches the window to omabun.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon.

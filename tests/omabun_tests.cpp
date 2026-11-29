@@ -2,6 +2,10 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QQuickItem>
 
 #include "backend.h"
 #include "theme.h"
@@ -89,6 +93,62 @@ private slots:
         QTRY_VERIFY(!backend.error().isEmpty());
     }
 
+    // This test requires a GUI and must only run through omabox.
+    void replyDraftSurvivesErrorAndExplicitReload()
+    {
+        QTemporaryDir dir;
+        const auto command=dir.filePath("kanabun");
+        QVERIFY(QFile::copy(QFINDTESTDATA("fake_intake.py"),command));
+        QVERIFY(QFile::setPermissions(command,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
+        write(dir.filePath("mode"),"ok");
+        write(dir.filePath("task"),R"({"id":7,"title":"target","status":"needs_human",
+            "question":"Full\n<b>plain</b>","question_token":"opaque","choices":["Yes","No","Other"]})");
+        Backend backend(command);
+        Theme theme(dir.path(),nullptr,"/nonexistent/hyprctl");
+        QQuickStyle::setStyle("Material");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("backend",&backend);
+        engine.rootContext()->setContextProperty("theme",&theme);
+        engine.load(QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QObject *window=engine.rootObjects().first();
+        QVERIFY(QMetaObject::invokeMethod(window,"openReply",Q_ARG(QVariant,7)));
+        QTRY_VERIFY(backend.replyReady());
+        auto dialog=window->findChild<QObject*>("replyDialog");
+        auto field=window->findChild<QObject*>("replyField");
+        auto send=window->findChild<QObject*>("replySend");
+        auto reload=window->findChild<QObject*>("replyReload");
+        QVERIFY(dialog && field && send && reload);
+        // Repeater delegates have a visual parent independent of QObject ownership.
+        // Start at popup contentItem, which may be reparented into the overlay.
+        QQuickItem *yes=nullptr;
+        QTRY_VERIFY((yes=findVisualChild(dialog->property("contentItem").value<QQuickItem*>(),
+                                        QStringLiteral("replyChoice:Yes"))));
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QVERIFY(!window->property("boardKeys").toBool());
+        QVERIFY(!send->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(yes,"clicked"));
+        QCOMPARE(field->property("text").toString(),QString("Yes"));
+        QVERIFY(send->property("enabled").toBool());
+        field->setProperty("text",QString("draft\n本文"));
+        window->setProperty("selectedId",99);
+        write(dir.filePath("mode"),"stale");
+        QVERIFY(QMetaObject::invokeMethod(send,"clicked"));
+        QTRY_VERIFY(!backend.replyError().isEmpty());
+        QCOMPARE(field->property("text").toString(),QString("draft\n本文"));
+        QVERIFY(dialog->property("visible").toBool());
+        QCOMPARE(dialog->property("taskId").toInt(),7);
+        QVERIFY(!send->property("enabled").toBool());
+        write(dir.filePath("mode"),"ok");
+        QVERIFY(QMetaObject::invokeMethod(reload,"clicked"));
+        QTRY_VERIFY(backend.replyReady());
+        QCOMPARE(field->property("text").toString(),QString("draft\n本文"));
+        QVERIFY(QMetaObject::invokeMethod(send,"clicked"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(field->property("text").toString(),QString());
+        QTRY_VERIFY(window->property("boardKeys").toBool());
+    }
+
     void themeFallsBack()
     {
         QTemporaryDir dir;
@@ -167,6 +227,16 @@ private slots:
     }
 
 private:
+    static QQuickItem *findVisualChild(QQuickItem *item, const QString &objectName)
+    {
+        if (!item) return nullptr;
+        if (item->objectName() == objectName) return item;
+        for (auto child : item->childItems()) {
+            if (auto found = findVisualChild(child, objectName)) return found;
+        }
+        return nullptr;
+    }
+
     static void write(const QString &path, const QByteArray &contents)
     {
         QFile file(path);

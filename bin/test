@@ -2,9 +2,17 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+mkdir -p "$ROOT/build/backend-tests"
+cd "$ROOT/build/backend-tests"
+qmake6 "$ROOT/tests/backend_tests.pro"
+make -j"$(nproc)"
+./backend_tests
+
+[ "${1:-}" = "--core-only" ] && exit 0
+
 mkdir -p "$ROOT/build/tests"
 cd "$ROOT/build/tests"
-
 qmake6 "$ROOT/tests/omabun_tests.pro"
 make -j"$(nproc)"
-QT_QPA_PLATFORM=offscreen ./omabun_tests
+omabox up
+omabox run -- "$ROOT/build/tests/omabun_tests"
