@@ -18,6 +18,8 @@
   "Delete the selected task": "選んだタスクを削除",
   "Select a task": "タスクを選ぶ",
   "Move the task to the next column": "タスクを隣の列へ移す",
+  "Hide": "隠す",
+  "Show or hide Done": "完了の列を出す・隠す",
   "Reload": "読み直す",
   "Quit": "終了",
   "Could not run kanabun.": "kanabun を実行できませんでした。",
