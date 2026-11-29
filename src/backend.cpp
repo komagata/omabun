@@ -138,6 +138,8 @@ QVariantList Backend::parseBoard(const QByteArray &json, bool *ok) {
             {"project", oneLine(task.value("project"))},
             {"status", status},
             {"assignee", oneLine(task.value("assignee"))},
+            // Which model the assignee runs on; empty until kanabun records it.
+            {"model", oneLine(task.value("model")).left(80)},
             {"question", oneLine(task.value("question")).left(400)},
             {"stalled", task.value("stalled").toBool()},
         });

@@ -20,7 +20,7 @@ private slots:
         bool ok = false;
         const auto columns = Backend::parseBoard(R"([
             {"id": 1, "title": "old", "project": "a", "status": "todo"},
-            {"id": 3, "title": "new\n line", "project": "a", "status": "todo"},
+            {"id": 3, "title": "new\n line", "project": "a", "status": "todo", "assignee": "t1", "model": "fable\n 5.2"},
             {"id": 2, "title": "ask", "project": "b", "status": "needs_human", "question": "which?"},
             {"id": 0, "title": "no id", "status": "todo"},
             {"id": 9, "title": "odd", "status": "elsewhere"}
@@ -33,6 +33,8 @@ private slots:
         QCOMPARE(tasks.size(), 2);
         QCOMPARE(tasks.at(0).toMap().value("id").toInt(), 3);
         QCOMPARE(tasks.at(0).toMap().value("title").toString(), QString("new line"));
+        QCOMPARE(tasks.at(0).toMap().value("model").toString(), QString("fable 5.2"));
+        QCOMPARE(tasks.at(1).toMap().value("model").toString(), QString());
         QCOMPARE(columns.at(2).toMap().value("tasks").toList().at(0).toMap().value("question").toString(),
                  QString("which?"));
     }

@@ -17,6 +17,8 @@ Rectangle {
     signal dragEnded(point position)
 
     readonly property bool waiting: task.status === "needs_human"
+    // The assignee and the model it runs on, whichever of the two is known.
+    readonly property string who: [task.assignee, task.model || ""].filter(function(part) { return part !== "" }).join(" · ")
 
     height: body.implicitHeight + 20
     radius: cornerRadius
@@ -65,10 +67,10 @@ Rectangle {
         }
 
         Text {
-            visible: card.task.assignee !== "" || card.task.stalled
+            visible: card.who !== "" || card.task.stalled
             width: parent.width
             textFormat: Text.PlainText
-            text: card.task.stalled ? qsTr("%1 · stalled").arg(card.task.assignee) : card.task.assignee
+            text: card.task.stalled ? qsTr("%1 · stalled").arg(card.who) : card.who
             color: card.task.stalled ? "#e5484d" : "#6d6d76"
             font.pixelSize: 12
             elide: Text.ElideRight
