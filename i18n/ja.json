@@ -1,0 +1,10 @@
+{
+  "project": "プロジェクト",
+  "add": "新しいタスクを書いて Enter",
+  "empty": "タスクはありません",
+  "confirm": "削除?",
+  "status.todo": "未着手",
+  "status.doing": "進行中",
+  "status.needs_human": "あなた待ち",
+  "status.done": "完了"
+}
