@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Omabun
+Comment=The kanabun board as a kanban window
+Comment[ja]=kanabun のカンバンを見て、タスクを登録・変更・削除する
+Exec=omabun
+Icon=omabun
+Terminal=false
+Categories=Utility;
+StartupWMClass=omabun

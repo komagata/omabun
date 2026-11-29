@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="TaskCard.qml">TaskCard.qml</file>
+        <file alias="i18n/ja.json">i18n/ja.json</file>
+    </qresource>
+</RCC>

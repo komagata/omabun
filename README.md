@@ -1,39 +1,47 @@
 # Omabun
 
-[kanabun](https://github.com/komagata/kanabun) のカンバンを Omarchy のバーから見て、タスクを登録・変更・削除するプラグインです。
+![Omabun の画面](docs/screenshot.png)
 
-- バーのアイコンを押すと、開いているタスクが新しい順(番号の大きい順)に出ます
-- アイコンの横の数字は「あなた待ち」のタスクの数です
+[kanabun](https://github.com/komagata/kanabun) のカンバンを、列に分けて見るための Omarchy 用アプリです。タスクの登録・変更・削除ができます。
 
-## 使い方
+- 列は 未着手 / 進行中 / あなた待ち / 完了
+- どの列も新しいタスクほど上(番号の大きい順)
+- 「あなた待ち」のカードには、質問の文も出ます
+- 完了の列は新しい50件まで
+- 3秒ごとに kanabun を読み直します
 
-| したいこと | 操作 |
+## 操作
+
+| キー | すること |
 |---|---|
-| 登録 | プロジェクトとタイトルを書いて Enter |
-| 状態を変える | 状態のボタンを押す(未着手 → 進行中 → 完了。あなた待ち → 進行中) |
-| タイトルを変える | タイトルを押して書き直し、Enter(Esc でやめる) |
-| 削除 | 行の右端の × を押し、「削除?」をもう一度押す |
-| 閉じる | Esc |
+| `N` / `Space` | 新しいタスク |
+| `E` / `Enter` | 選んだタスクを編集(タイトルとプロジェクト) |
+| `D` / `Delete` | 選んだタスクを削除(確認あり。元に戻せません) |
+| `←` `↓` `↑` `→` / `H` `J` `K` `L` | タスクを選ぶ |
+| `Shift` + `←` `→` | タスクを隣の列へ移す |
+| `R` | 読み直す |
+| `?` | ショートカットの一覧 |
+| `Q` | 終了 |
 
-完了にしたタスクは一覧から消えます(`kanabun ls` と同じ)。削除は元に戻せません。
+マウスでは、カードを別の列へドラッグすると状態が変わります。ダブルクリックで編集、右クリックでメニューが出ます。
 
 ## 入れ方
 
 `kanabun` コマンドが PATH か `~/.local/bin` にあることが前提です。
 
 ```
-omarchy plugin add https://github.com/komagata/omabun --enable
+bin/install
 ```
 
-手元のチェックアウトを使うなら:
+パッケージを作って入れます。入れたあとはアプリランチャー(`Super + Space`)に Omabun が出ます。
+
+## 開発
 
 ```
-ln -s "$PWD" ~/.config/omarchy/plugins/io.github.komagata.omabun
-omarchy plugin enable io.github.komagata.omabun
+bin/build   # build/omabun を作る
+bin/test    # テスト
 ```
 
-## 仕組み
-
-`kanabun ls --json` を、開いている間は3秒ごと、閉じている間は30秒ごとに読みます。変更は `kanabun add` / `update` / `rm` をそのまま呼びます。ネットワークには出ません。
+データは kanabun が持ちます。Omabun は `kanabun ls --all --json` で読み、`kanabun add` / `update` / `rm` で変えるだけです。別のデータベースで試すときは `KANABUN_DB=/path/to/test.sqlite3 build/omabun` とします。
 
 MIT License
