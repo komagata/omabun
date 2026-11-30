@@ -1,62 +1,64 @@
 # Omabun
 
-![Omabun の画面](docs/screenshot.png)
+![The Omabun board](docs/screenshot.png)
 
-[kanabun](https://github.com/komagata/kanabun) のカンバンを、列に分けて見るための Omarchy 用アプリです。タスクの登録・変更・削除ができます。
+An app for Omarchy that shows the [kanabun](https://github.com/komagata/kanabun) board as kanban columns. You can add, change, answer and delete tasks from it.
 
-- 列は 未着手 / 進行中 / あなた待ち / 完了
-- どの列も新しいタスクほど上(番号の大きい順)
-- 「あなた待ち」のカードには、質問の文も出ます
-- 完了の列は新しい50件まで
-- 3秒ごとに kanabun を読み直します
+- The columns are To do / Doing / Needs you / Done
+- In every column the newest task is on top (highest number first)
+- A card in "Needs you" also shows the question
+- The Done column is folded away, and holds the latest 50 when opened
+- kanabun is read again every 3 seconds
 
-カードをクリックすると、タスクの詳細が開きます。質問・本文・結果・コメントをまとめて読めて、選択肢のボタンを押せばその場で回答できます。
+Click a card to open the task's details: the question, body, result and notes in one place. Press one of the question's choices to answer with it at once.
 
-![タスクの詳細](docs/details.png)
+![A task's details](docs/details.png)
 
-スクリーンショットのタスクはすべて架空のものです。
+Every task in the screenshots is made up.
 
-## 操作
+## Using it
 
-| キー | すること |
+| Key | What it does |
 |---|---|
-| `N` / `Space` | 新しいタスク |
-| `E` / `Enter` | 選んだタスクを編集(タイトルとプロジェクト) |
-| `I` | 選んだタスクの詳細を見る |
-| `A` | 選んだタスクに返信 |
-| `D` / `Delete` | 選んだタスクを削除(確認あり。元に戻せません) |
-| `←` `↓` `↑` `→` / `H` `J` `K` `L` | タスクを選ぶ |
-| `Shift` + `←` `→` | タスクを隣の列へ移す |
-| `C` | 完了の列を出す・隠す |
-| `R` | 読み直す |
-| `?` | ショートカットの一覧 |
-| `Q` | 終了 |
+| `N` / `Space` | New task |
+| `E` / `Enter` | Edit the selected task (title and project) |
+| `I` | Show the selected task's details |
+| `A` | Reply to the selected task |
+| `D` / `Delete` | Delete the selected task (asks first; it cannot be undone) |
+| `←` `↓` `↑` `→` / `H` `J` `K` `L` | Select a task |
+| `Shift` + `←` `→` | Move the task to the next column |
+| `C` | Show or hide the Done column |
+| `R` | Reload |
+| `?` | The list of shortcuts |
+| `Q` | Quit |
 
-マウスでは、カードを別の列へドラッグすると状態が変わります。カードをクリックすると詳細が開き、右クリックでメニューが出ます。詳細の下のボタンから編集・削除・返信(質問があれば回答)ができます。右クリックのメニューからも同じ操作ができます。詳細では本文・質問・結果・コメントを読み直して表示します。長い内容はダイアログ内をスクロールできます。
+With the mouse, drag a card to another column to change its status. Click a card to open its details, or right-click it for a menu. The buttons under the details edit, delete or reply to the task (or answer it, when it has a question); the menu offers the same. Opening the details reads the task afresh, and long content scrolls inside the dialog. Click outside the dialog or press `Esc` to close it.
 
-右クリックの「返信」または `A` で返信画面を開きます。対象の番号・タイトルと最新の質問全文を確認してから入力してください。用意された選択肢のボタンを押すと、その場でその回答が送られます。詳細の質問欄に並ぶ選択肢のボタンでも同じように答えられます。自由な文章で答えるときは本文に書いて「送信」を押します。
+"Reply" in the menu, or `A`, opens the reply dialog, which shows the task's number and title and the latest question in full. Pressing one of the offered choices sends that answer at once; so do the choice buttons in the details. To answer in your own words, write the text and press "Send".
 
-「あなた待ち」で質問がある場合は、その質問への回答として記録します。それ以外は通常のメモです。どちらも状態や担当者は変更しません。質問が変わった場合や送信エラーでは本文を残します。「質問を読み直す」で内容を確認し、改めて送信してください。タイムアウトや通信断では送信済みの可能性があるため、再送前にタスクの記録を確認してください。
+When a task in "Needs you" has a question, what you send is recorded as the answer to it. Otherwise it is an ordinary note. Neither changes the task's status or assignee. If the question changed in the meantime, or sending fails, your text is kept: press "Reload question", check it, and send again. After a timeout the reply may or may not have been recorded, so look at the task's notes before sending it again.
 
-## 入れ方
+The interface follows the language picked in Omarchy (Setup > Language); English and Japanese are included. Dates follow that language's formats, or the system locale when no language is picked.
 
-`kanabun` コマンドが PATH か `~/.local/bin` にあることが前提です。
+## Installing
+
+The `kanabun` command must be on your PATH or in `~/.local/bin`.
 
 ```
 bin/install
 ```
 
-パッケージを作って入れます。入れたあとはアプリランチャー(`Super + Space`)に Omabun が出ます。
+This builds a package and installs it. Omabun then appears in the app launcher (`Super + Space`).
 
-## 開発
+## Development
 
 ```
-bin/build   # build/omabun を作る
-bin/dev-install # ビルドして ~/.local/bin に入れる(sudo 不要。パッケージ版より優先されます)
-bin/test    # バックエンドテストと omabox 内の GUI テスト
-bin/test --core-only # デスクトップ不要のバックエンドテストのみ
+bin/build             # build build/omabun
+bin/dev-install       # build and install into ~/.local/bin (no sudo; it takes precedence over the package)
+bin/test              # the backend tests, then the GUI tests inside omabox
+bin/test --core-only  # only the backend tests, which need no desktop
 ```
 
-データは kanabun が持ちます。Omabun は `kanabun ls --all --json` で読み、`kanabun add` / `update` / `rm` で変えます。返信は `kanabun show` で質問を読み直して変わっていないことを確かめてから、質問への回答は `kanabun answer`、通常のメモは `kanabun note` で記録します。別のデータベースで試すときは `KANABUN_DB=/path/to/test.sqlite3 build/omabun` とします。
+kanabun owns the data. Omabun reads it with `kanabun ls --all --json` and changes it with `kanabun add`, `update` and `rm`. A reply first reads the task again with `kanabun show` to check that the question is still the same, then records an answer with `kanabun answer` or an ordinary note with `kanabun note`. To try it against another database, run `KANABUN_DB=/path/to/test.sqlite3 build/omabun`.
 
 MIT License
