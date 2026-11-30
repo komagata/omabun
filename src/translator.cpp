@@ -130,7 +130,8 @@ void Translator::reload() {
     m_strings = strings;
     // Dates, numbers, and Qt's own day and month names follow the language
     // too, and right-to-left languages mirror the window.
-    const QLocale locale = formatLocale(language);
+    // With no language picked in Omarchy, formats follow the system locale.
+    const QLocale locale = QFileInfo::exists(m_languageFile) ? formatLocale(language) : QLocale::system();
     QLocale::setDefault(locale);
     QGuiApplication::setLayoutDirection(locale.textDirection());
     emit changed();

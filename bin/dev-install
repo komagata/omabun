@@ -1,0 +1,18 @@
+#!/bin/sh
+# Build and install for this user only: no sudo. ~/.local/bin comes before
+# /usr/bin, so this is the omabun that the terminal and the launcher start.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+"$ROOT/bin/build"
+
+BIN="$HOME/.local/bin"
+APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$BIN" "$APPS"
+install -m755 "$ROOT/build/omabun" "$BIN/omabun"
+sed "s|^Exec=omabun\$|Exec=$BIN/omabun|" "$ROOT/pkgbuild/omabun.desktop" > "$APPS/omabun.desktop"
+
+echo "Installed $BIN/omabun"
+if pgrep -x omabun >/dev/null; then
+  echo "Omabun is running: quit it (Q) and start it again to see this build."
+fi

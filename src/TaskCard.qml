@@ -11,7 +11,7 @@ Rectangle {
     property int cornerRadius: 0
 
     signal picked()
-    signal edited()
+    signal opened()
     signal menuRequested()
     signal dragMoved(point position)
     signal dragEnded(point position)
@@ -104,8 +104,12 @@ Rectangle {
                 card.dragMoved(mapToItem(null, event.x, event.y))
         }
         onReleased: function(event) {
-            if (!dragging)
+            // A plain click, not the end of a drag, opens the task.
+            if (!dragging) {
+                if (event.button === Qt.LeftButton)
+                    card.opened()
                 return
+            }
             dragging = false
             card.dragEnded(mapToItem(null, event.x, event.y))
         }
@@ -113,10 +117,6 @@ Rectangle {
             if (dragging)
                 card.dragEnded(Qt.point(-1, -1))
             dragging = false
-        }
-        onDoubleClicked: function(event) {
-            if (event.button === Qt.LeftButton)
-                card.edited()
         }
     }
 }

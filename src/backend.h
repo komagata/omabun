@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QLocale>
 #include <QObject>
 #include <QJsonObject>
 #include <QProcess>
@@ -10,7 +11,7 @@
 
 // The kanabun board. Reads it with `kanabun ls --all --json` and changes it
 // with `kanabun add`, `update` and `rm`; kanabun stays the only owner of the
-// data. Replies use its intake MCP tools. Tests pass a fake kanabun.
+// data. Replies use its show, answer and note commands. Tests pass a fake kanabun.
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList columns READ columns NOTIFY boardChanged)
@@ -22,11 +23,25 @@ class Backend : public QObject {
     Q_PROPERTY(bool replyReady READ replyReady NOTIFY replyChanged)
     Q_PROPERTY(QString replyError READ replyError NOTIFY replyChanged)
 
+    Q_PROPERTY(QVariantMap detailTask READ detailTask NOTIFY detailChanged)
+    Q_PROPERTY(bool detailBusy READ detailBusy NOTIFY detailChanged)
+    Q_PROPERTY(QString detailError READ detailError NOTIFY detailChanged)
+
 public:
     QVariantMap replyTarget() const { return m_replyTarget; }
     bool replyBusy() const { return m_replyBusy; }
     bool replyReady() const { return m_replyReady; }
     QString replyError() const { return m_replyError; }
+    QVariantMap detailTask() const { return m_detailTask; }
+    bool detailBusy() const { return m_detailBusy; }
+    QString detailError() const { return m_detailError; }
+    // A kanabun timestamp (UTC, ISO 8601) as local time in the locale's short
+    // form; anything else is returned as it is.
+    static QString localTime(const QString &timestamp, const QLocale &locale);
+    Q_INVOKABLE QString formatTime(const QString &timestamp) const { return localTime(timestamp, QLocale()); }
+    Q_INVOKABLE void openDetails(int id);
+    Q_INVOKABLE void closeDetails();
+    Q_INVOKABLE void reloadDetails();
     Q_INVOKABLE void openReply(int id);
     Q_INVOKABLE void sendReply(const QString &text);
     Q_INVOKABLE void closeReply();
@@ -50,6 +65,7 @@ public:
 signals:
     void replyChanged();
     void replySent(int id);
+    void detailChanged();
     void boardChanged();
     void errorChanged();
 
@@ -58,11 +74,10 @@ private:
     void next();
     void setError(const QString &error);
 
-    enum class ReplyPhase { Idle, Initialize, Load, Check, Write };
+    enum class ReplyPhase { Idle, Load, Check, Write };
     void startReply(bool sending);
-    void replyRequest(const QString &method, const QJsonObject &params);
-    void replyTool(const QString &name, const QJsonObject &args);
-    void readReply();
+    void runReply();
+    void finishReply(int exitCode);
     void failReply(const QString &message);
     void stopReply();
     QProcess m_replyProcess;
@@ -70,9 +85,21 @@ private:
     QByteArray m_replyBuffer;
     QVariantMap m_replyTarget;
     QString m_replyError, m_replyText;
-    bool m_replyBusy = false, m_replyReady = false, m_replySending = false;
-    int m_replyId = 0, m_rpcId = 0;
+    bool m_replyBusy = false, m_replyReady = false;
+    int m_replyId = 0;
     ReplyPhase m_replyPhase = ReplyPhase::Idle;
+
+    void startDetails(int id);
+    void stopDetails();
+    void failDetails(const QString &message);
+    void finishDetails(int exitCode, QProcess::ExitStatus exitStatus);
+    QProcess m_detailProcess;
+    QTimer m_detailTimeout;
+    QByteArray m_detailBuffer;
+    QVariantMap m_detailTask;
+    QString m_detailError;
+    int m_detailId = 0;
+    bool m_detailBusy = false;
 
     QString m_kanabun;
     QVariantList m_columns;

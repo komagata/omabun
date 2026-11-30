@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Shapes
 
 ApplicationWindow {
     id: win
@@ -33,7 +34,7 @@ ApplicationWindow {
     property int dragId: 0
     property point dragAt
     // Letters are shortcuts on the board and text in a dialog.
-    readonly property bool boardKeys: !taskDialog.visible && !deleteDialog.visible && !helpDialog.visible && !replyDialog.visible
+    readonly property bool boardKeys: !taskDialog.visible && !deleteDialog.visible && !helpDialog.visible && !replyDialog.visible && !detailsDialog.visible
 
     function statusName(status) {
         if (status === "todo") return qsTr("To do")
@@ -124,6 +125,22 @@ ApplicationWindow {
         backend.openReply(id)
     }
 
+    // Answer a waiting question with one of its choices: the reply dialog
+    // loads the question afresh and sends the choice as soon as it is ready,
+    // and stays open with the reason if that cannot be done.
+    function answerWith(id, choice) {
+        if (replyDialog.visible || backend.replyBusy || id <= 0) return
+        openReply(id)
+        replyDialog.pendingChoice = choice
+    }
+
+    function openDetails(id) {
+        if (detailsDialog.visible || id <= 0) return
+        detailsDialog.taskId = id
+        detailsDialog.open()
+        backend.openDetails(id)
+    }
+
     function askDelete() {
         if (locate(selectedId)) deleteDialog.open()
     }
@@ -132,6 +149,7 @@ ApplicationWindow {
     Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: Qt.quit() }
     Shortcut { sequences: ["N", "Space"]; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.openNew() }
     Shortcut { sequences: ["E", "Return", "Enter"]; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.openEdit() }
+    Shortcut { sequence: "I"; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.openDetails(win.selectedId) }
     Shortcut { sequences: ["D", "Delete"]; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.askDelete() }
     Shortcut { sequence: "A"; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: win.openReply(win.selectedId) }
     Shortcut { sequence: "R"; context: Qt.ApplicationShortcut; enabled: win.boardKeys; onActivated: backend.refresh() }
@@ -249,7 +267,7 @@ ApplicationWindow {
                             accent: win.accentText
                             cornerRadius: theme.radius
                             onPicked: win.selectedId = modelData.id
-                            onEdited: win.openEdit()
+                            onOpened: win.openDetails(modelData.id)
                             onMenuRequested: { cardMenu.taskId = modelData.id; cardMenu.popup() }
                             onDragMoved: function(position) {
                                 win.dragId = modelData.id
@@ -337,6 +355,7 @@ ApplicationWindow {
     Menu {
         id: cardMenu
         property int taskId: 0
+        MenuItem { text: qsTr("Details"); onTriggered: win.openDetails(cardMenu.taskId) }
         MenuItem { text: qsTr("Reply"); onTriggered: win.openReply(cardMenu.taskId) }
         MenuItem { text: qsTr("Edit"); onTriggered: win.openEdit() }
         MenuItem { text: qsTr("Delete"); onTriggered: win.askDelete() }
@@ -424,10 +443,23 @@ ApplicationWindow {
         Material.background: "#1a1a1f"
         Material.roundedScale: theme.radius
         title: qsTr("Reply to task #%1").arg(taskId)
-        onClosed: backend.closeReply()
+        // A choice picked in the details, waiting for the question to load.
+        property string pendingChoice: ""
+        onClosed: { pendingChoice = ""; backend.closeReply() }
 
         Connections {
             target: backend
+            function onReplyChanged() {
+                if (replyDialog.pendingChoice === "" || backend.replyBusy) return
+                var choice = replyDialog.pendingChoice
+                replyDialog.pendingChoice = ""
+                // Only if it is still one of the answers on offer.
+                if (backend.replyReady && backend.replyTarget.answering
+                        && (backend.replyTarget.choices || []).indexOf(choice) >= 0) {
+                    replyField.text = choice
+                    backend.sendReply(choice)
+                }
+            }
             function onReplySent(id) {
                 if (replyDialog.visible && replyDialog.taskId === id) {
                     replyField.text = ""
@@ -463,7 +495,7 @@ ApplicationWindow {
                     text: backend.replyTarget.question || ""
                 }
             }
-            // Only the supplied choices; picking one edits the draft, never sends.
+            // Only the supplied choices; picking one sends it as the answer at once.
             ScrollView {
                 id: choiceScroll
                 Layout.fillWidth: true
@@ -491,7 +523,10 @@ ApplicationWindow {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
-                            onClicked: replyField.text = modelData
+                            onClicked: {
+                                replyField.text = modelData
+                                backend.sendReply(modelData)
+                            }
                         }
                     }
                 }
@@ -542,14 +577,468 @@ ApplicationWindow {
                 Material.roundedScale: theme.radius
                 text: qsTr("Send")
                 enabled: backend.replyReady && !backend.replyBusy && replyField.text.trim() !== ""
-                // No accept role/default: only an explicit click sends.
+                // No accept role/default: typed text is sent only by an explicit click.
                 onClicked: backend.sendReply(replyField.text)
+            }
+        }
+    }
+
+    // A titled block of the details: the body, the question, the result.
+    component DetailSection: Rectangle {
+        id: section
+        property string heading
+        property string body
+        property bool emphasised: false
+        default property alias extras: sectionColumn.data
+
+        Layout.fillWidth: true
+        visible: body !== ""
+        implicitHeight: sectionColumn.implicitHeight + 28
+        radius: theme.radius
+        color: "#141417"
+        border.width: 1
+        border.color: emphasised ? win.accentText : "#2c2c33"
+
+        Column {
+            id: sectionColumn
+            x: 16
+            y: 14
+            width: parent.width - 32
+            spacing: 8
+
+            Label {
+                textFormat: Text.PlainText
+                text: section.heading
+                color: section.emphasised ? win.accentText : "#8a8a93"
+                font.pixelSize: 12
+                font.bold: true
+                font.letterSpacing: 0.6
+            }
+            Label {
+                width: parent.width
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: section.body
+                color: "#f2f2f4"
+                font.pixelSize: 14
+                lineHeight: 1.3
+            }
+        }
+    }
+
+    // One fact about the task: a small label over its value.
+    component DetailFact: Column {
+        property string label
+        property string value
+        property color valueColor: "#f2f2f4"
+        visible: value !== ""
+        spacing: 3
+        Label { textFormat: Text.PlainText; text: parent.label; color: "#6d6d76"; font.pixelSize: 11 }
+        Label { textFormat: Text.PlainText; text: parent.value; color: parent.valueColor; font.pixelSize: 13 }
+    }
+
+    component Pill: Rectangle {
+        property string label
+        property color tone: "#8a8a93"
+        implicitWidth: pillLabel.implicitWidth + 20
+        implicitHeight: pillLabel.implicitHeight + 8
+        radius: Math.min(theme.radius, height / 2)
+        color: Qt.rgba(tone.r, tone.g, tone.b, 0.16)
+        border.width: 1
+        border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.5)
+        Label {
+            id: pillLabel
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: parent.label
+            color: parent.tone
+            font.pixelSize: 12
+            font.bold: true
+        }
+    }
+
+    // A button that is only a line icon (24x24 SVG path); its name is the tooltip.
+    component IconButton: ToolButton {
+        id: iconButton
+        property string path
+        property string label
+        property color tone: "#c8c8d0"
+        implicitWidth: 44
+        implicitHeight: 44
+        Material.roundedScale: theme.radius
+        Accessible.name: label
+        ToolTip.text: label
+        ToolTip.visible: hovered
+        ToolTip.delay: 500
+        contentItem: Item {
+            Shape {
+                anchors.centerIn: parent
+                width: 24
+                height: 24
+                opacity: iconButton.enabled ? 1 : 0.4
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeColor: iconButton.tone
+                    strokeWidth: 1.8
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    joinStyle: ShapePath.RoundJoin
+                    PathSvg { path: iconButton.path }
+                }
+            }
+        }
+    }
+
+    function statusTone(status) {
+        if (status === "doing") return "#e5a50a"
+        if (status === "needs_human") return win.accentText
+        if (status === "done") return "#3fb950"
+        return "#8a8a93"
+    }
+
+    Dialog {
+        id: detailsDialog
+        objectName: "detailsDialog"
+        property int taskId: 0
+        readonly property var task: backend.detailTask
+        readonly property bool loaded: task.id !== undefined
+        readonly property bool asking: task.status === "needs_human" && (task.question || "") !== ""
+        anchors.centerIn: parent
+        width: Math.min(760, win.width - 32)
+        height: Math.min(820, win.height - 32)
+        padding: 0
+        modal: true
+        Overlay.modal: Rectangle { color: "#c0000000" }
+        Material.background: "#1a1a1f"
+        Material.roundedScale: theme.radius
+        onClosed: backend.closeDetails()
+
+        header: Item {
+            implicitHeight: 60
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 24
+                anchors.rightMargin: 24
+                spacing: 10
+                Label {
+                    textFormat: Text.PlainText
+                    text: "#" + detailsDialog.taskId
+                    color: "#f2f2f4"
+                    font.pixelSize: 18
+                    font.bold: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    text: detailsDialog.task.project || ""
+                    color: "#8a8a93"
+                    font.pixelSize: 14
+                }
+                Pill {
+                    visible: detailsDialog.task.stalled === true
+                    label: qsTr("Stalled")
+                    tone: "#e5484d"
+                }
+                Pill {
+                    visible: detailsDialog.loaded
+                    label: detailsDialog.loaded ? win.statusName(detailsDialog.task.status) : ""
+                    tone: win.statusTone(detailsDialog.task.status)
+                }
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#2c2c33" }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 0
+            Label {
+                Layout.fillWidth: true
+                Layout.margins: 24
+                visible: backend.detailBusy
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: "#8a8a93"
+                text: qsTr("Loading task details…")
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.margins: 24
+                visible: backend.detailError !== ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: "#e5484d"
+                text: backend.detailError
+            }
+            ScrollView {
+                id: detailsScroll
+                objectName: "detailsScroll"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 80
+                Layout.preferredHeight: 0
+                visible: detailsDialog.loaded
+                contentWidth: availableWidth
+                contentHeight: detailsContent.implicitHeight + 40
+                clip: true
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                ColumnLayout {
+                    id: detailsContent
+                    x: 24
+                    y: 20
+                    width: detailsScroll.availableWidth - 48
+                    height: implicitHeight
+                    spacing: 16
+
+                    Label {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: "#f2f2f4"
+                        font.pixelSize: 22
+                        font.bold: true
+                        lineHeight: 1.2
+                        text: detailsDialog.task.title || ""
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 28
+                        DetailFact {
+                            label: qsTr("Assignee")
+                            value: detailsDialog.task.assignee || ""
+                        }
+                        DetailFact {
+                            label: qsTr("Model")
+                            value: detailsDialog.task.model || ""
+                        }
+                        DetailFact {
+                            label: qsTr("Created")
+                            value: detailsDialog.task.created_at ? backend.formatTime(detailsDialog.task.created_at) : ""
+                        }
+                        DetailFact {
+                            label: qsTr("Updated")
+                            value: detailsDialog.task.updated_at ? backend.formatTime(detailsDialog.task.updated_at) : ""
+                        }
+                    }
+
+                    // What is being asked comes first: it is what needs you.
+                    DetailSection {
+                        id: questionSection
+                        heading: qsTr("Question")
+                        body: detailsDialog.task.question || ""
+                        emphasised: detailsDialog.asking
+
+                        Flow {
+                            width: parent.width
+                            spacing: 8
+                            visible: (detailsDialog.task.choices || []).length > 0
+                            // While the question waits for you, a choice is a
+                            // button that answers with it at once.
+                            Repeater {
+                                model: detailsDialog.asking ? [] : (detailsDialog.task.choices || [])
+                                Pill {
+                                    required property string modelData
+                                    label: modelData
+                                    tone: "#c8c8d0"
+                                }
+                            }
+                            Repeater {
+                                model: detailsDialog.asking ? (detailsDialog.task.choices || []) : []
+                                Button {
+                                    id: choiceButton
+                                    required property string modelData
+                                    objectName: "detailsChoice:" + modelData
+                                    Material.roundedScale: theme.radius
+                                    text: modelData
+                                    width: Math.min(implicitWidth, parent.width)
+                                    enabled: !backend.replyBusy
+                                    contentItem: Label {
+                                        text: choiceButton.text
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    onClicked: {
+                                        var id = detailsDialog.taskId
+                                        detailsDialog.close()
+                                        win.answerWith(id, modelData)
+                                    }
+                                }
+                            }
+                        }
+                        Column {
+                            width: parent.width
+                            spacing: 4
+                            visible: detailsDialog.asking && !!detailsDialog.task.answer
+                            Rectangle { width: parent.width; height: 1; color: "#2c2c33" }
+                            Item { width: 1; height: 4 }
+                            Label {
+                                textFormat: Text.PlainText
+                                text: qsTr("Your answer")
+                                color: "#3fb950"
+                                font.pixelSize: 12
+                                font.bold: true
+                            }
+                            Label {
+                                width: parent.width
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: "#f2f2f4"
+                                font.pixelSize: 14
+                                text: detailsDialog.task.answer ? (detailsDialog.task.answer.body || "") : ""
+                            }
+                        }
+                    }
+                    DetailSection {
+                        heading: qsTr("Result")
+                        body: detailsDialog.task.result || ""
+                    }
+                    DetailSection {
+                        heading: qsTr("Body")
+                        body: detailsDialog.task.body || ""
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 8
+                        spacing: 8
+                        Label {
+                            textFormat: Text.PlainText
+                            text: qsTr("Notes")
+                            color: "#f2f2f4"
+                            font.pixelSize: 15
+                            font.bold: true
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: (detailsDialog.task.notes || []).length
+                            color: "#6d6d76"
+                            font.pixelSize: 13
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: (detailsDialog.task.notes || []).length === 0
+                        textFormat: Text.PlainText
+                        text: qsTr("No notes")
+                        color: "#6d6d76"
+                    }
+                    Repeater {
+                        model: detailsDialog.task.notes || []
+                        Rectangle {
+                            id: note
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: noteColumn.implicitHeight + 24
+                            radius: theme.radius
+                            color: "#141417"
+                            border.width: 1
+                            border.color: "#2c2c33"
+
+                            Column {
+                                id: noteColumn
+                                x: 16
+                                y: 12
+                                width: parent.width - 32
+                                spacing: 6
+                                RowLayout {
+                                    width: parent.width
+                                    spacing: 8
+                                    Label {
+                                        textFormat: Text.PlainText
+                                        text: note.modelData.author || qsTr("Unknown author")
+                                        color: note.modelData.author ? "#c8c8d0" : "#6d6d76"
+                                        font.pixelSize: 13
+                                        font.bold: true
+                                    }
+                                    Pill {
+                                        visible: note.modelData.answer === true
+                                        label: qsTr("Answer")
+                                        tone: "#3fb950"
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Label {
+                                        textFormat: Text.PlainText
+                                        text: note.modelData.created_at ? backend.formatTime(note.modelData.created_at) : qsTr("Unknown date")
+                                        color: "#6d6d76"
+                                        font.pixelSize: 12
+                                    }
+                                }
+                                Label {
+                                    width: parent.width
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    color: "#f2f2f4"
+                                    font.pixelSize: 14
+                                    lineHeight: 1.3
+                                    text: note.modelData.body || ""
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        footer: Item {
+            implicitHeight: 64
+            Rectangle { width: parent.width; height: 1; color: "#2c2c33" }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
+                spacing: 8
+                IconButton {
+                    objectName: "detailsDelete"
+                    label: qsTr("Delete")
+                    tone: "#e5484d"
+                    path: "M4 7h16 M9 7V4h6v3 M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12 M10 11v6 M14 11v6"
+                    onClicked: {
+                        win.selectedId = detailsDialog.taskId
+                        detailsDialog.close()
+                        win.askDelete()
+                    }
+                }
+                IconButton {
+                    objectName: "detailsReload"
+                    label: qsTr("Reload")
+                    path: "M20 12a8 8 0 1 1-2.34-5.66 M18.5 2.5v4.5h-4.5"
+                    enabled: !backend.detailBusy
+                    onClicked: backend.reloadDetails()
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    objectName: "detailsEdit"
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    text: qsTr("Edit")
+                    onClicked: {
+                        win.selectedId = detailsDialog.taskId
+                        detailsDialog.close()
+                        win.openEdit()
+                    }
+                }
+                Button {
+                    objectName: "detailsReply"
+                    Material.roundedScale: theme.radius
+                    // A waiting question is answered; anything else gets a memo.
+                    highlighted: detailsDialog.asking
+                    text: detailsDialog.asking ? qsTr("Answer") : qsTr("Reply")
+                    onClicked: {
+                        var id = detailsDialog.taskId
+                        detailsDialog.close()
+                        win.openReply(id)
+                    }
+                }
             }
         }
     }
 
     Dialog {
         id: deleteDialog
+        objectName: "deleteDialog"
         anchors.centerIn: parent
         width: Math.min(480, win.width - 48)
         modal: true
@@ -591,6 +1080,7 @@ ApplicationWindow {
                 model: [
                     ["N / Space", qsTr("New task")],
                     ["E / Enter", qsTr("Edit the selected task")],
+                    ["I", qsTr("Show details of the selected task")],
                     ["D / Delete", qsTr("Delete the selected task")],
                     ["A", qsTr("Reply to the selected task")],
                     ["← ↓ ↑ → / H J K L", qsTr("Select a task")],
@@ -610,7 +1100,7 @@ ApplicationWindow {
                 }
             }
             Repeater {
-                model: [qsTr("New task"), qsTr("Edit the selected task"), qsTr("Delete the selected task"), qsTr("Reply to the selected task"),
+                model: [qsTr("New task"), qsTr("Edit the selected task"), qsTr("Show details of the selected task"), qsTr("Delete the selected task"), qsTr("Reply to the selected task"),
                         qsTr("Select a task"), qsTr("Move the task to the next column"), qsTr("Show or hide Done"),
                         qsTr("Reload"), qsTr("Shortcuts"), qsTr("Quit")]
                 Label {

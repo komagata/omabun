@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -22,28 +23,49 @@ QStringList Backend::statuses() {
 }
 
 Backend::Backend(const QString &kanabun, QObject *parent) : QObject(parent), m_kanabun(kanabun) {
+    m_detailTimeout.setSingleShot(true);
+    m_detailTimeout.setInterval(10000);
+    connect(&m_detailTimeout, &QTimer::timeout, this, [this] {
+        failDetails(tr("Task details timed out."));
+    });
+    connect(&m_detailProcess, &QProcess::readyReadStandardOutput, this, [this] {
+        m_detailBuffer += m_detailProcess.readAllStandardOutput();
+        if (m_detailBuffer.size() > 4 * 1024 * 1024)
+            failDetails(tr("Invalid task details from kanabun."));
+    });
+    connect(&m_detailProcess, &QProcess::readyReadStandardError, this, [this] {
+        // Drain without retaining unbounded or potentially sensitive diagnostics.
+        m_detailProcess.readAllStandardError();
+    });
+    connect(&m_detailProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (m_detailBusy && error == QProcess::FailedToStart)
+            failDetails(tr("Could not run kanabun."));
+    });
+    connect(&m_detailProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        if (m_detailBusy)
+            finishDetails(code, status);
+    });
     m_replyTimeout.setSingleShot(true);
     m_replyTimeout.setInterval(10000);
     connect(&m_replyTimeout, &QTimer::timeout, this, [this] {
         failReply(tr("Reply timed out. Delivery may be uncertain; check the task before retrying."));
     });
-    connect(&m_replyProcess, &QProcess::started, this, [this] {
-        replyRequest("initialize", {{"protocolVersion", "2025-11-25"},
-            {"capabilities", QJsonObject{}},
-            {"clientInfo", QJsonObject{{"name", "omabun"}, {"version", "1"}}}});
+    connect(&m_replyProcess, &QProcess::readyReadStandardOutput, this, [this] {
+        m_replyBuffer += m_replyProcess.readAllStandardOutput();
+        if (m_replyBusy && m_replyBuffer.size() > 4 * 1024 * 1024)
+            failReply(tr("Invalid reply from kanabun."));
     });
-    connect(&m_replyProcess, &QProcess::readyReadStandardOutput, this, &Backend::readReply);
-    // Drain stderr without retaining potentially unbounded process output.
-    connect(&m_replyProcess, &QProcess::readyReadStandardError, this, [this] {
-        m_replyProcess.readAllStandardError();
-    });
-    connect(&m_replyProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
-        if (m_replyBusy)
+    connect(&m_replyProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (!m_replyBusy)
+            return;
+        if (error == QProcess::FailedToStart)
             failReply(tr("Could not run reply service. Check the task before retrying."));
-    });
-    connect(&m_replyProcess, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
-        if (m_replyBusy)
+        else
             failReply(tr("Reply service stopped. Delivery may be uncertain; check the task before retrying."));
+    });
+    connect(&m_replyProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        if (m_replyBusy && status == QProcess::NormalExit)
+            finishReply(code);
     });
     // A launcher-started app does not have ~/.local/bin on its PATH.
     if (m_kanabun.isEmpty())
@@ -110,6 +132,7 @@ Backend::Backend(const QString &kanabun, QObject *parent) : QObject(parent), m_k
 }
 
 Backend::~Backend() {
+    stopDetails();
     disconnect(&m_replyProcess, nullptr, this, nullptr);
     m_replyProcess.kill();
     m_replyProcess.waitForFinished(1000);
@@ -117,6 +140,116 @@ Backend::~Backend() {
         m_process.kill();
         m_process.waitForFinished(1000);
     }
+}
+
+QString Backend::localTime(const QString &timestamp, const QLocale &locale) {
+    if (!timestamp.contains('T')) {
+        const QDate date = QDate::fromString(timestamp, Qt::ISODate);
+        return date.isValid() ? locale.toString(date, QLocale::ShortFormat) : timestamp;
+    }
+    const QDateTime time = QDateTime::fromString(timestamp, Qt::ISODateWithMs);
+    return time.isValid() ? locale.toString(time.toLocalTime(), QLocale::ShortFormat) : timestamp;
+}
+
+void Backend::openDetails(int id) {
+    if (id <= 0)
+        return;
+    startDetails(id);
+}
+
+void Backend::reloadDetails() {
+    if (m_detailId > 0 && !m_detailBusy)
+        startDetails(m_detailId);
+}
+
+void Backend::closeDetails() {
+    stopDetails();
+    m_detailId = 0;
+    m_detailTask.clear();
+    m_detailError.clear();
+    emit detailChanged();
+}
+
+void Backend::startDetails(int id) {
+    stopDetails();
+    m_detailId = id;
+    m_detailTask.clear();
+    m_detailError.clear();
+    m_detailBusy = true;
+    m_detailBuffer.clear();
+    emit detailChanged();
+    if (m_kanabun.isEmpty()) {
+        failDetails(tr("kanabun is not installed."));
+        return;
+    }
+    m_detailTimeout.start();
+    m_detailProcess.start(m_kanabun, {"show", QString::number(id), "--json"});
+}
+
+void Backend::stopDetails() {
+    m_detailTimeout.stop();
+    m_detailBusy = false;
+    m_detailBuffer.clear();
+    if (m_detailProcess.state() != QProcess::NotRunning) {
+        m_detailProcess.kill();
+        m_detailProcess.waitForFinished(1000);
+    }
+}
+
+void Backend::failDetails(const QString &message) {
+    stopDetails();
+    m_detailTask.clear();
+    m_detailError = message;
+    emit detailChanged();
+}
+
+void Backend::finishDetails(int exitCode, QProcess::ExitStatus exitStatus) {
+    const int requestedId = m_detailId;
+    const QByteArray output = m_detailBuffer;
+    const QString errorOutput = QString::fromUtf8(m_detailProcess.readAllStandardError()).simplified().left(300);
+    m_detailTimeout.stop();
+    m_detailBusy = false;
+    if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+        m_detailError = errorOutput.isEmpty() ? tr("kanabun failed.") : errorOutput;
+    } else {
+        QJsonParseError parseError;
+        const QJsonDocument doc = QJsonDocument::fromJson(output, &parseError);
+        const QJsonObject task = doc.object();
+        bool valid = parseError.error == QJsonParseError::NoError && doc.isObject()
+            && task.value("id").isDouble() && task.value("id").toInt() == requestedId
+            && task.value("title").isString() && task.value("status").isString()
+            && statuses().contains(task.value("status").toString());
+        for (const QString field : {"project", "assignee", "body", "question", "result"})
+            valid = valid && (task.value(field).isUndefined() || task.value(field).isNull() || task.value(field).isString());
+        const QJsonValue notesValue = task.value("notes");
+        valid = valid && (notesValue.isUndefined() || notesValue.isNull() || notesValue.isArray());
+        QVariantList notes;
+        for (const QJsonValue &noteValue : notesValue.toArray()) {
+            const QJsonObject note = noteValue.toObject();
+            const auto author = note.value("author"), createdAt = note.value("created_at"), body = note.value("body");
+            if (!noteValue.isObject() || !note.contains("author") || !note.contains("created_at") || !note.contains("body")
+                || !(author.isNull() || author.isString())
+                || !(createdAt.isNull() || createdAt.isString())
+                || !(body.isNull() || body.isString())) {
+                valid = false;
+                break;
+            }
+            notes.append(QVariantMap{{"author", author.toString()}, {"created_at", createdAt.toString()}, {"body", body.toString()},
+                                     {"answer", note.value("answer_to").isString()}});
+        }
+        if (!valid) {
+            m_detailError = tr("Invalid task details from kanabun.");
+        } else {
+            m_detailTask = task.toVariantMap();
+            m_detailTask.remove("question_token");
+            m_detailTask.remove("notes");
+            m_detailTask.insert("notes", notes);
+            for (const QString field : {"project", "assignee", "body", "question", "result"})
+                if (m_detailTask.value(field).isNull()) m_detailTask.insert(field, QString());
+            m_detailError.clear();
+        }
+    }
+    emit detailChanged();
 }
 
 QVariantList Backend::parseBoard(const QByteArray &json, bool *ok) {
@@ -198,8 +331,8 @@ void Backend::next() {
     if (m_kanabun.isEmpty() || m_process.state() != QProcess::NotRunning)
         return;
     if (m_replyBusy) {
-        if (m_replyPhase == ReplyPhase::Initialize && m_replyProcess.state() == QProcess::NotRunning)
-            m_replyProcess.start(m_kanabun, {"mcp", "--intake"});
+        if (m_replyProcess.state() == QProcess::NotRunning)
+            runReply();
         return;
     }
     if (!m_queue.isEmpty()) {
@@ -220,7 +353,7 @@ void Backend::setError(const QString &error) {
 }
 
 // Reply sessions have an immutable target. A fresh show is for review, never
-// an automatic token replacement for a previously composed answer.
+// an automatic replacement of the question a composed answer was written for.
 void Backend::openReply(int id) {
     if (m_replyBusy || id <= 0)
         return;
@@ -249,10 +382,8 @@ void Backend::sendReply(const QString &text) {
 }
 
 void Backend::startReply(bool sending) {
-    m_replySending = sending;
     m_replyBusy = true;
-    m_replyBuffer.clear();
-    m_replyPhase = ReplyPhase::Initialize;
+    m_replyPhase = sending ? ReplyPhase::Check : ReplyPhase::Load;
     emit replyChanged();
     if (m_kanabun.isEmpty()) {
         failReply(tr("kanabun is not installed."));
@@ -262,13 +393,18 @@ void Backend::startReply(bool sending) {
     next();
 }
 
-void Backend::replyRequest(const QString &method, const QJsonObject &params) {
-    QJsonObject request{{"jsonrpc", "2.0"}, {"id", ++m_rpcId}, {"method", method}, {"params", params}};
-    m_replyProcess.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
-}
-
-void Backend::replyTool(const QString &name, const QJsonObject &args) {
-    replyRequest("tools/call", {{"name", name}, {"arguments", args}});
+// One kanabun command per phase: show to load, show again to check that the
+// question is still the one on screen, then answer or note to write.
+void Backend::runReply() {
+    m_replyBuffer.clear();
+    const QString id = QString::number(m_replyId);
+    if (m_replyPhase != ReplyPhase::Write) {
+        m_replyProcess.start(m_kanabun, {"show", id, "--json"});
+        return;
+    }
+    // After "--" the text is never read as an option, whatever it starts with.
+    const bool answering = m_replyTarget.value("answering").toBool();
+    m_replyProcess.start(m_kanabun, {answering ? "answer" : "note", id, "--", m_replyText});
 }
 
 void Backend::stopReply() {
@@ -276,8 +412,10 @@ void Backend::stopReply() {
     m_replyBusy = false;
     m_replyPhase = ReplyPhase::Idle;
     // Reap before allowing another session to reuse the process.
-    m_replyProcess.kill();
-    m_replyProcess.waitForFinished(1000);
+    if (m_replyProcess.state() != QProcess::NotRunning) {
+        m_replyProcess.kill();
+        m_replyProcess.waitForFinished(1000);
+    }
 }
 
 void Backend::failReply(const QString &message) {
@@ -288,108 +426,58 @@ void Backend::failReply(const QString &message) {
     next();
 }
 
-void Backend::readReply() {
-    m_replyBuffer += m_replyProcess.readAllStandardOutput();
-    if (m_replyBuffer.size() > 4 * 1024 * 1024) {
+void Backend::finishReply(int exitCode) {
+    const QString errorOutput = QString::fromUtf8(m_replyProcess.readAllStandardError()).simplified().left(300);
+    if (exitCode != 0) {
+        failReply(tr("Reply failed: %1").arg(errorOutput.isEmpty() ? tr("kanabun failed.") : errorOutput));
+        return;
+    }
+    if (m_replyPhase == ReplyPhase::Write) {
+        const int id = m_replyId;
+        stopReply();
+        m_replyReady = false;
+        m_replyText.clear();
+        emit replyChanged();
+        emit replySent(id);
+        refresh();
+        return;
+    }
+    const auto taskDoc = QJsonDocument::fromJson(m_replyBuffer);
+    const auto task = taskDoc.object();
+    const auto choices = task.value("choices");
+    bool valid = taskDoc.isObject() && task.value("id").toInt() == m_replyId
+        && task.value("title").isString() && statuses().contains(task.value("status").toString())
+        && (task.value("question").isNull() || task.value("question").isString() || task.value("question").isUndefined())
+        && (choices.isUndefined() || choices.isNull() || choices.isArray());
+    for (const auto &choice : choices.toArray())
+        valid = valid && choice.isString() && !choice.toString().trimmed().isEmpty();
+    if (!valid) {
         failReply(tr("Invalid reply from kanabun."));
         return;
     }
-    while (m_replyBusy && m_replyBuffer.contains('\n')) {
-        const int end = m_replyBuffer.indexOf('\n');
-        const QByteArray line = m_replyBuffer.left(end);
-        m_replyBuffer.remove(0, end + 1);
-        QJsonParseError parseError;
-        const auto doc = QJsonDocument::fromJson(line, &parseError);
-        const auto obj = doc.object();
-        if (parseError.error != QJsonParseError::NoError || !doc.isObject()
-            || obj.value("jsonrpc") != "2.0" || obj.value("id").toInt(-1) != m_rpcId) {
-            failReply(tr("Invalid reply from kanabun."));
-            return;
-        }
-        if (obj.contains("error")) {
-            failReply(tr("Reply failed: %1").arg(obj.value("error").toObject().value("message").toString()));
-            return;
-        }
-        if (!obj.value("result").isObject()) {
-            failReply(tr("Invalid reply from kanabun."));
-            return;
-        }
-        const auto result = obj.value("result").toObject();
-        if (m_replyPhase == ReplyPhase::Initialize) {
-            if (!result.value("protocolVersion").isString() || !result.value("capabilities").isObject()) {
-                failReply(tr("Invalid reply from kanabun."));
-                return;
-            }
-            m_replyProcess.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
-            m_replyPhase = m_replySending ? ReplyPhase::Check : ReplyPhase::Load;
-            replyTool("show_task", {{"id", m_replyId}});
-            continue;
-        }
-        const auto content = result.value("content").toArray();
-        if ((result.contains("isError") && !result.value("isError").isBool()) || content.isEmpty() || content.first().toObject().value("type") != "text"
-            || !content.first().toObject().value("text").isString()) {
-            failReply(tr("Invalid reply from kanabun."));
-            return;
-        }
-        const QString text = content.first().toObject().value("text").toString();
-        if (result.value("isError").toBool()) {
-            failReply(tr("Reply failed: %1").arg(text));
-            return;
-        }
-        if (m_replyPhase == ReplyPhase::Write) {
-            const int id = m_replyId;
-            stopReply();
-            m_replyReady = false;
-            m_replyText.clear();
-            emit replyChanged();
-            emit replySent(id);
-            refresh();
-            continue;
-        }
-        const auto taskDoc = QJsonDocument::fromJson(text.toUtf8());
-        const auto task = taskDoc.object();
-        if (!taskDoc.isObject() || task.value("id").toInt() != m_replyId
-            || !task.value("title").isString() || !statuses().contains(task.value("status").toString())
-            || !(task.value("question").isNull() || task.value("question").isString()
-                 || task.value("question").isUndefined())) {
-            failReply(tr("Invalid reply from kanabun."));
-            return;
-        }
-        const auto choices = task.value("choices");
-        bool validChoices = choices.isUndefined() || choices.isNull() || choices.isArray();
-        for (const auto &choice : choices.toArray())
-            validChoices = validChoices && choice.isString() && !choice.toString().trimmed().isEmpty();
-        if (!validChoices) {
-            failReply(tr("Invalid reply from kanabun."));
-            return;
-        }
-        const bool question = task.value("status") == "needs_human"
-            && !task.value("question").toString().trimmed().isEmpty();
-        if (m_replyPhase == ReplyPhase::Load) {
-            m_replyTarget = task.toVariantMap();
-            m_replyTarget.insert("answering", question);
-            if (question && task.value("question_token").toString().isEmpty()) {
-                failReply(tr("Question token is missing. Reload and review the question."));
-                return;
-            }
-            stopReply();
-            m_replyReady = true;
-            emit replyChanged();
-            next();
-        } else {
-            const bool answering = m_replyTarget.value("answering").toBool();
-            if (question != answering || (answering &&
-                (task.value("question_token").toString() != m_replyTarget.value("question_token").toString()
-                 || task.value("question").toString() != m_replyTarget.value("question").toString()
-                 || task.value("choices").toArray() != QJsonArray::fromVariantList(m_replyTarget.value("choices").toList())))) {
-                failReply(tr("The question changed. Reload and review it before sending."));
-                return;
-            }
-            QJsonObject args{{"id", m_replyId}, {"text", m_replyText}};
-            if (answering)
-                args.insert("question_token", m_replyTarget.value("question_token").toString());
-            m_replyPhase = ReplyPhase::Write;
-            replyTool(answering ? "record_answer" : "add_note", args);
-        }
+    const bool question = task.value("status") == "needs_human"
+        && !task.value("question").toString().trimmed().isEmpty();
+    if (m_replyPhase == ReplyPhase::Load) {
+        m_replyTarget = {{"id", m_replyId}, {"title", task.value("title").toString()},
+                         {"question", task.value("question").toString()},
+                         {"choices", choices.toArray().toVariantList()},
+                         {"asked_at", task.value("status_changed_at").toString()},
+                         {"answering", question}};
+        stopReply();
+        m_replyReady = true;
+        emit replyChanged();
+        next();
+        return;
     }
+    // kanabun moves status_changed_at whenever a request is asked again.
+    const bool answering = m_replyTarget.value("answering").toBool();
+    if (question != answering || (answering &&
+        (task.value("status_changed_at").toString() != m_replyTarget.value("asked_at").toString()
+         || task.value("question").toString() != m_replyTarget.value("question").toString()
+         || choices.toArray() != QJsonArray::fromVariantList(m_replyTarget.value("choices").toList())))) {
+        failReply(tr("The question changed. Reload and review it before sending."));
+        return;
+    }
+    m_replyPhase = ReplyPhase::Write;
+    runReply();
 }
